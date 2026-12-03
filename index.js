@@ -1,3 +1,4 @@
+// Togetherly Express + MongoDB Backend API
 import "dotenv/config";
 import express from "express";
 import cors from "cors";
