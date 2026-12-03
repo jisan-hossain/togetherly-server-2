@@ -20,3 +20,9 @@
 - `POST /api/events/:id/join` - Join an event (Auth required)
 - `DELETE /api/events/:id/join` - Leave an event (Auth required)
 - `GET /api/joined-events` - Fetch joined events for current user
+
+## Environment Variables
+- `PORT`: Server port (default: `4000`)
+- `MONGODB_URI`: MongoDB Atlas connection string
+- `JWT_SECRET`: Secret key for token verification
+- `CLIENT_URL`: Allowed frontend origin for CORS
