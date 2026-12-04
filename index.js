@@ -1,4 +1,3 @@
-// Togetherly Express + MongoDB Backend API
 import "dotenv/config";
 import express from "express";
 import cors from "cors";
@@ -7,9 +6,18 @@ import { createRemoteJWKSet, jwtVerify } from "jose";
 
 const app = express();
 const PORT = process.env.PORT || 4000;
-const CLIENT_URL = process.env.CLIENT_URL || "http://localhost:3000";
+const CLIENT_URL = process.env.CLIENT_URL;
+const MONGODB_URI = process.env.MONGODB_URI;
+const DB_NAME = process.env.DB_NAME || "togetherly";
 
-// Middleware
+if (!CLIENT_URL) {
+  throw new Error("CLIENT_URL is missing in environment variables");
+}
+
+if (!MONGODB_URI) {
+  throw new Error("MONGODB_URI is missing in environment variables");
+}
+
 app.use(express.json());
 app.use(
   cors({
@@ -18,22 +26,21 @@ app.use(
   })
 );
 
-// MongoDB Connection (MongoClient)
-const client = new MongoClient(process.env.MONGODB_URI);
+const client = new MongoClient(MONGODB_URI);
 let db;
 
 async function connectDB() {
-  try {
-    await client.connect();
-    db = client.db("togetherly");
-    console.log("MongoDB connected successfully!");
-  } catch (err) {
-    console.error("MongoDB connection failed:", err);
-  }
+  if (db) return db;
+  await client.connect();
+  db = client.db(DB_NAME);
+  console.log("MongoDB connected successfully!");
+  return db;
 }
-connectDB();
 
-// Better Auth JWKS verify middleware
+connectDB().catch((err) => {
+  console.error("MongoDB connection failed:", err);
+});
+
 const jwks = createRemoteJWKSet(new URL(`${CLIENT_URL}/api/auth/jwks`));
 
 async function verifyAuth(req, res, next) {
@@ -52,7 +59,6 @@ async function verifyAuth(req, res, next) {
   }
 }
 
-// Helper: MongoDB _id কে string বানানো
 function formatEvent(doc) {
   return {
     ...doc,
@@ -60,22 +66,20 @@ function formatEvent(doc) {
   };
 }
 
-// টেস্ট রাউট
 app.get("/", (req, res) => {
   res.json({ message: "Togetherly Express API is running" });
 });
 
-// ১. সব ইভেন্ট আনা
 app.get("/api/events", async (req, res) => {
   try {
-    const events = await db.collection("events").find().toArray();
+    const database = await connectDB();
+    const events = await database.collection("events").find().toArray();
     res.json(events.map(formatEvent));
   } catch (error) {
     res.status(500).json({ message: "Failed to load events" });
   }
 });
 
-// ২. একটা নির্দিষ্ট ইভেন্টের বিস্তারিত আনা
 app.get("/api/events/:id", async (req, res) => {
   try {
     const { id } = req.params;
@@ -83,7 +87,8 @@ app.get("/api/events/:id", async (req, res) => {
       return res.status(400).json({ message: "Invalid event ID" });
     }
 
-    const event = await db
+    const database = await connectDB();
+    const event = await database
       .collection("events")
       .findOne({ _id: new ObjectId(id) });
 
@@ -97,11 +102,11 @@ app.get("/api/events/:id", async (req, res) => {
   }
 });
 
-// ৩. লগইন করা ইউজারের বানানো ইভেন্টগুলো আনা (Manage Events পেজের জন্য)
 app.get("/api/my-events", verifyAuth, async (req, res) => {
   try {
     const userId = req.user.sub;
-    const events = await db
+    const database = await connectDB();
+    const events = await database
       .collection("events")
       .find({ creatorId: userId })
       .toArray();
@@ -112,7 +117,6 @@ app.get("/api/my-events", verifyAuth, async (req, res) => {
   }
 });
 
-// ৪. নতুন ইভেন্ট তৈরি করা
 app.post("/api/events", verifyAuth, async (req, res) => {
   try {
     const { title, description, date, location, capacity, imageUrl, category } =
@@ -122,6 +126,7 @@ app.post("/api/events", verifyAuth, async (req, res) => {
       return res.status(400).json({ message: "Required fields are missing" });
     }
 
+    const database = await connectDB();
     const newEvent = {
       title,
       description,
@@ -135,7 +140,7 @@ app.post("/api/events", verifyAuth, async (req, res) => {
       createdAt: new Date().toISOString(),
     };
 
-    const result = await db.collection("events").insertOne(newEvent);
+    const result = await database.collection("events").insertOne(newEvent);
     const createdEvent = {
       ...newEvent,
       _id: result.insertedId.toString(),
@@ -147,7 +152,6 @@ app.post("/api/events", verifyAuth, async (req, res) => {
   }
 });
 
-// ৫. ইভেন্ট আপডেট করা (শুধু creatorId মিললে)
 app.patch("/api/events/:id", verifyAuth, async (req, res) => {
   try {
     const { id } = req.params;
@@ -155,7 +159,8 @@ app.patch("/api/events/:id", verifyAuth, async (req, res) => {
       return res.status(400).json({ message: "Invalid event ID" });
     }
 
-    const existing = await db
+    const database = await connectDB();
+    const existing = await database
       .collection("events")
       .findOne({ _id: new ObjectId(id) });
 
@@ -184,11 +189,11 @@ app.patch("/api/events/:id", verifyAuth, async (req, res) => {
       ...(category !== undefined ? { category } : {}),
     };
 
-    await db
+    await database
       .collection("events")
       .updateOne({ _id: new ObjectId(id) }, { $set: updatedFields });
 
-    const updatedEvent = await db
+    const updatedEvent = await database
       .collection("events")
       .findOne({ _id: new ObjectId(id) });
 
@@ -198,7 +203,6 @@ app.patch("/api/events/:id", verifyAuth, async (req, res) => {
   }
 });
 
-// ৬. ইভেন্ট ডিলিট করা (শুধু creatorId মিললে)
 app.delete("/api/events/:id", verifyAuth, async (req, res) => {
   try {
     const { id } = req.params;
@@ -206,7 +210,8 @@ app.delete("/api/events/:id", verifyAuth, async (req, res) => {
       return res.status(400).json({ message: "Invalid event ID" });
     }
 
-    const existing = await db
+    const database = await connectDB();
+    const existing = await database
       .collection("events")
       .findOne({ _id: new ObjectId(id) });
 
@@ -220,8 +225,8 @@ app.delete("/api/events/:id", verifyAuth, async (req, res) => {
         .json({ message: "You can only delete your own events" });
     }
 
-    await db.collection("events").deleteOne({ _id: new ObjectId(id) });
-    await db.collection("eventJoins").deleteMany({ eventId: id });
+    await database.collection("events").deleteOne({ _id: new ObjectId(id) });
+    await database.collection("eventJoins").deleteMany({ eventId: id });
 
     res.status(200).json({ message: "Event deleted" });
   } catch (error) {
@@ -229,11 +234,11 @@ app.delete("/api/events/:id", verifyAuth, async (req, res) => {
   }
 });
 
-// ৭. লগইন করা ইউজারের জয়েন করা ইভেন্টগুলো আনা
 app.get("/api/joined-events", verifyAuth, async (req, res) => {
   try {
     const userId = req.user.sub;
-    const joins = await db
+    const database = await connectDB();
+    const joins = await database
       .collection("eventJoins")
       .find({ userId })
       .toArray();
@@ -247,7 +252,7 @@ app.get("/api/joined-events", verifyAuth, async (req, res) => {
       return res.json([]);
     }
 
-    const events = await db
+    const events = await database
       .collection("events")
       .find({ _id: { $in: eventIds } })
       .toArray();
@@ -258,7 +263,6 @@ app.get("/api/joined-events", verifyAuth, async (req, res) => {
   }
 });
 
-// ৮. ইভেন্টে জয়েন করা
 app.post("/api/events/:id/join", verifyAuth, async (req, res) => {
   try {
     const { id } = req.params;
@@ -268,7 +272,8 @@ app.post("/api/events/:id/join", verifyAuth, async (req, res) => {
       return res.status(400).json({ message: "Invalid event ID" });
     }
 
-    const event = await db
+    const database = await connectDB();
+    const event = await database
       .collection("events")
       .findOne({ _id: new ObjectId(id) });
 
@@ -276,7 +281,7 @@ app.post("/api/events/:id/join", verifyAuth, async (req, res) => {
       return res.status(404).json({ message: "Event not found" });
     }
 
-    const alreadyJoined = await db
+    const alreadyJoined = await database
       .collection("eventJoins")
       .findOne({ eventId: id, userId });
 
@@ -284,7 +289,7 @@ app.post("/api/events/:id/join", verifyAuth, async (req, res) => {
       return res.status(200).json({ message: "Already joined" });
     }
 
-    await db.collection("eventJoins").insertOne({
+    await database.collection("eventJoins").insertOne({
       eventId: id,
       userId,
       userEmail: req.user.email || "",
@@ -297,7 +302,6 @@ app.post("/api/events/:id/join", verifyAuth, async (req, res) => {
   }
 });
 
-// ৯. ইভেন্ট থেকে লিভ নেওয়া
 app.delete("/api/events/:id/join", verifyAuth, async (req, res) => {
   try {
     const { id } = req.params;
@@ -307,14 +311,18 @@ app.delete("/api/events/:id/join", verifyAuth, async (req, res) => {
       return res.status(400).json({ message: "Invalid event ID" });
     }
 
-    await db.collection("eventJoins").deleteOne({ eventId: id, userId });
+    const database = await connectDB();
+    await database.collection("eventJoins").deleteOne({ eventId: id, userId });
     res.status(200).json({ message: "Left event" });
   } catch (error) {
     res.status(500).json({ message: "Failed to leave event" });
   }
 });
 
-app.listen(PORT, () => {
-  console.log(`Server running on http://localhost:${PORT}`);
-});
-// End of Togetherly Backend Server
+if (!process.env.VERCEL) {
+  app.listen(PORT, () => {
+    console.log(`Server running on port ${PORT}`);
+  });
+}
+
+export default app;
